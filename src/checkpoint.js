@@ -1,8 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
 
-const CHECKPOINT_DIR = path.join(os.tmpdir(), 'gatewatch-checkpoints');
+const CHECKPOINT_DIR = path.join(process.cwd(), '.gatewatch', 'checkpoints');
+
+function checkpointPath(file) {
+  return path.join(CHECKPOINT_DIR, path.basename(file));
+}
 
 function parseDone(raw) {
   if (!raw) return new Set();
@@ -12,15 +15,13 @@ function parseDone(raw) {
 }
 
 function stringifyDone(set) {
-  if (!set || !(set instanceof Set)) return null;
+  if (!(set instanceof Set)) return null;
   return Array.from(set);
 }
 
 export function loadCheckpoint(file) {
-  const filePath = path.join(CHECKPOINT_DIR, file);
   try {
-    fs.mkdirSync(CHECKPOINT_DIR, { recursive: true });
-    const data = fs.readFileSync(filePath, 'utf-8');
+    const data = fs.readFileSync(checkpointPath(file), 'utf-8');
     const raw = JSON.parse(data);
     return { ...raw, done: parseDone(raw.done) };
   } catch {
@@ -29,13 +30,12 @@ export function loadCheckpoint(file) {
 }
 
 export function saveCheckpoint(file, data) {
-  fs.mkdirSync(CHECKPOINT_DIR, { recursive: true });
-  const filePath = path.join(CHECKPOINT_DIR, file);
-  const serializable = {
-    ...data,
-    done: stringifyDone(data.done),
-  };
-  fs.writeFileSync(filePath, JSON.stringify(serializable, null, 2), 'utf-8');
+  fs.mkdirSync(CHECKPOINT_DIR, { recursive: true, mode: 0o700 });
+  const serializable = { ...data, done: stringifyDone(data.done) };
+  fs.writeFileSync(checkpointPath(file), JSON.stringify(serializable, null, 2), {
+    encoding: 'utf-8',
+    mode: 0o600,
+  });
 }
 
 export function markDone(file, taskId) {
@@ -45,7 +45,5 @@ export function markDone(file, taskId) {
 }
 
 export function isDone(file, taskId) {
-  const checkpoint = loadCheckpoint(file);
-  if (!checkpoint || !checkpoint.done) return false;
-  return checkpoint.done.has(taskId);
+  return loadCheckpoint(file).done.has(taskId);
 }

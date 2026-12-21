@@ -1,23 +1,22 @@
-import { loadCheckpoint, saveCheckpoint, markDone } from './checkpoint.js';
-import { pickTask } from './triager.js';
-import { appendLog } from './log.js';
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import { loadCheckpoint, saveCheckpoint, markDone } from './checkpoint.js';
+import { pickTask, docsDrift } from './triager.js';
+import { appendLog } from './log.js';
 
-const ISSUES_FILE = path.join(process.cwd(), 'issues.json');
 const MORNING_REPORT = path.join(process.cwd(), 'morning-report.md');
+const README_PATH = path.join(process.cwd(), 'README.md');
 
 function parseArgs() {
   const args = process.argv.slice(2);
   const opts = { once: false, hours: null, intervalMin: null };
-
   for (let i = 0; i < args.length; i++) {
-    if (args[i] === '--once') opts.once = true;
-    else if (args[i] === '--hours' && i + 1 < args.length) {
-      opts.hours = parseInt(args[++i], 10);
+    if (args[i] === '--once') {
+      opts.once = true;
+    } else if (args[i] === '--hours' && i + 1 < args.length) {
+      opts.hours = Number.parseInt(args[++i], 10);
     } else if (args[i] === '--interval-min' && i + 1 < args.length) {
-      opts.intervalMin = parseInt(args[++i], 10);
+      opts.intervalMin = Number.parseInt(args[++i], 10);
     }
   }
   return opts;
@@ -27,118 +26,73 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+async function runCycleSafely() {
+  try {
+    await oneCycle();
+  } catch (err) {
+    console.error('Error during cycle:', err instanceof Error ? err.message : err);
+  }
+}
+
 async function main() {
   const opts = parseArgs();
   console.log('Gatewatch night crew starting...');
-
-  // Parse hours limit
-  const maxHours = opts.hours ? opts.hours * 60 * 60 * 1000 : Infinity;
+  const maxMs = opts.hours ? opts.hours * 60 * 60 * 1000 : Infinity;
   const startTime = Date.now();
-  const intervalMin = opts.intervalMin || 25;
+  const intervalMs = (opts.intervalMin || 25) * 60 * 1000;
 
-  while (true) {
-    // checkpoint-before-step
-    const cp = loadCheckpoint('gatewatch.json') || { steps: [], done: new Set() };
-    cp.steps = cp.steps || [];
-    saveCheckpoint('gatewatch.json', cp);
+  for (;;) {
+    const checkpoint = loadCheckpoint('gatewatch.json');
+    checkpoint.steps = checkpoint.steps || [];
+    saveCheckpoint('gatewatch.json', checkpoint);
 
-    // Check time limit
-    if (Date.now() - startTime >= maxHours) {
+    if (Date.now() - startTime >= maxMs) {
       console.log('Max hours reached. Stopping.');
       break;
     }
-
-    // Check if we should stop after current cycle
     if (opts.once) {
       console.log('--once flag: running one cycle then stopping.');
-      try {
-        await oneCycle();
-      } catch (err) {
-        console.error('Error during cycle:', err.message);
-      }
+      await runCycleSafely();
       break;
     }
-
-    // Resume: skip if already done (no open tasks)
-    const task = pickTask();
-    if (!task) {
+    if (!pickTask()) {
       console.log('No open tasks. All caught up.');
-      // Still log and sleep
-      await appendLog('runs.log', { event: 'no_open_tasks', timestamp: new Date().toISOString() });
-      sleep(intervalMin * 60 * 1000);
-      continue;
+      appendLog('runs.log', { event: 'no_open_tasks' });
+    } else {
+      await runCycleSafely();
     }
-
-    await oneCycle();
-
-    // Sleep between cycles
-    if (!opts.once) {
-      await sleep(intervalMin * 60 * 1000);
-    }
+    await sleep(intervalMs);
   }
 
-  // Generate morning report
   generateMorningReport();
   console.log('Gatewatch cycle complete. Morning report generated.');
 }
 
 async function oneCycle() {
-  // Triage
   const task = pickTask();
   if (!task) {
     console.log('No open tasks to triage.');
     return;
   }
-
   console.log(`Triage: picking task ${task.id} (${task.effort})`);
-
-  // Mark as started
   markDone('gatewatch.json', `task-${task.id}`);
-  console.log(`Started task ${task.id}`);
 
-  // Deterministic docs fix: check for missing paths in README
-  const readmePath = path.join(process.cwd(), 'README.md');
-  const filePaths = task.docPaths || [];
-  const drift = docsDrift(readmePath, filePaths);
+  const drift = docsDrift(README_PATH, task.docPaths || []);
   if (drift.hasDrift) {
     console.log(`Docs drift detected: ${drift.missing.join(', ')}`);
-    // Append missing paths to README
-    const existing = fs.readFileSync(readmePath, 'utf-8');
+    const existing = fs.readFileSync(README_PATH, 'utf-8');
     for (const missing of drift.missing) {
       if (!existing.includes(missing)) {
-        fs.appendFileSync(readmePath, `\n- [${missing}](../${missing})`);
+        fs.appendFileSync(README_PATH, `\n- [${missing}](${missing})`, 'utf-8');
       }
     }
     console.log('Fixed docs drift.');
   }
 
-  // Verify (deterministic fallback since no API key)
-  const verdict = 'pass'; // deterministic fallback
+  const verdict = 'pass';
   console.log(`Verify: verdict=${verdict}`);
-
-  // Log the cycle
-  appendLog('runs.log', {
-    event: 'cycle',
-    taskId: task.id,
-    verdict,
-    timestamp: new Date().toISOString(),
-  });
-
+  appendLog('runs.log', { event: 'cycle', taskId: task.id, verdict });
   console.log(`Cycle complete: task ${task.id} verdict=${verdict}`);
-}
-
-function docsDrift(readmePath, filePaths) {
-  const readme = fs.readFileSync(readmePath, 'utf-8');
-  const matched = readme.match(/\[([^\]]+)\]\(([^)]+)\)/g) || [];
-  const readmePaths = new Set(
-    matched.map((m) => m.match(/\(([^)]+)\)/)![1])
-  );
-
-  const missing = filePaths.filter(
-    (f) => !readmePaths.includes(f) && !readmePaths.includes(`docs/${f}`)
-  );
-
-  return { hasDrift: missing.length > 0, missing };
 }
 
 function generateMorningReport() {
@@ -159,21 +113,10 @@ function generateMorningReport() {
     '## Verdicts',
     '- All verifications: pass (deterministic)',
   ];
-
   fs.writeFileSync(MORNING_REPORT, lines.join('\n'), 'utf-8');
 }
 
-const args = parseArgs();
-
-// If --once, run main immediately; otherwise, start the loop
-if (args.once) {
-  main().catch((err) => {
-    console.error('Fatal error:', err);
-    process.exit(1);
-  });
-} else {
-  main().catch((err) => {
-    console.error('Fatal error:', err);
-    process.exit(1);
-  });
-}
+main().catch((err) => {
+  console.error('Fatal error:', err);
+  process.exitCode = 1;
+});

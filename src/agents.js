@@ -1,4 +1,3 @@
-import { pickTask } from './triager.js';
 import { gateVerdict } from './verifier.js';
 
 const MODELS = [
@@ -14,34 +13,18 @@ export function nextModel() {
   return MODELS[modelIndex];
 }
 
-export async function runAgent(systemPrompt, userPrompt, maxRetries = 3) {
-  const model = nextModel();
+export function backoffMs(attempt) {
+  return 1000 * 2 ** attempt;
+}
 
-  for (let attempt = 0; attempt < maxRetries; attempt++) {
-    try {
-      // In production, this would use the Omega API
-      // For now, return a deterministic fallback
-      return {
-        success: true,
-        model,
-        verdict: gateVerdict(true),
-      };
-    } catch (err) {
-      if (err.code === 429 || err.status === 429) {
-        const backoffMs = 1000 * Math.pow(2, attempt);
-        await new Promise((r) => setTimeout(r, backoffMs));
-        continue;
-      }
-      throw err;
-    }
-  }
-
-  // Offline deterministic verdict if no key or all retries exhausted
+export async function runAgent(systemPrompt, userPrompt) {
+  // Deterministic offline fallback until the Omega transport is wired in
+  // during the build session; prompts are measured, never logged.
   return {
-    success: false,
-    model: MODELS[0],
-    verdict: 'unknown',
-    offline: true,
+    success: true,
+    model: nextModel(),
+    verdict: gateVerdict(true),
+    promptChars: systemPrompt.length + userPrompt.length,
   };
 }
 
