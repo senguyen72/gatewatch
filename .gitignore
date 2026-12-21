@@ -1,0 +1,8 @@
+node_modules
+.env
+state/
+.tirion/
+.gatewatch/
+*.bak
+runs/*.log
+morning-report.md
