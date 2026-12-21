@@ -58,7 +58,7 @@ Used via OpenRouter:
 
 ## SonarQube
 
-Project key: `gatewatch`
+Project key: `senguyen72_gatewatch`
 Sources: `src/`
 Tests: `test/`
 
