@@ -1,0 +1,11 @@
+{
+  "name": "gatewatch",
+  "type": "module",
+  "scripts": {
+    "start": "node src/main.js",
+    "test": "node --test"
+  },
+  "dependencies": {
+    "@future-agi/omega-core": "^1.0.1"
+  }
+}
